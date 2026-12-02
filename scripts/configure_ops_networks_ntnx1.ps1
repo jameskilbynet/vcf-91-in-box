@@ -104,15 +104,14 @@ Function Find-DataSource([String]$type, [String]$fqdn) {
     $null
 }
 
-Function Wait-DataSource([String]$type, $ds, [String]$what) {
+# 9.1.2 has no per-data-source status endpoint (/status and /health are 404),
+# so a working vCenter data source shows up as discovered VMs instead.
+Function Wait-Discovery([String]$entityType) {
     $deadline = (Get-Date).AddSeconds($StatusWaitSec)
-    $last = ""
     while ($true) {
-        try { $st = Invoke-Ni GET "/data-sources/${type}/$($ds.entity_id)/status" } catch { $st = $null }
-        $state = if ($st) { "$($st.status) $($st.message)".Trim() } else { "status unavailable" }
-        if ($state -ne $last) { My-Logger "  ${what}: ${state}"; $last = $state }
-        if ($st -and $st.status -match "^(SUCCESS|OK|RUNNING)$") { return $true }
-        if ((Get-Date) -gt $deadline) { return $false }
+        $r = Invoke-Ni POST "/search" @{ entity_type = $entityType; size = 1 }
+        if ($r.total_count -gt 0) { return $r.total_count }
+        if ((Get-Date) -gt $deadline) { return 0 }
         Start-Sleep -Seconds 15
     }
 }
@@ -136,11 +135,7 @@ Function Add-DataSource([String]$type, [String]$what, [Hashtable]$body) {
         return $null
     }
     My-Logger "  added ($($ds.entity_id))"
-    if (-not (Wait-DataSource $type $ds $what)) {
-        $script:problems++
-        My-Logger "  ${what} hasn't reported a successful collection after ${StatusWaitSec}s; check Settings > Accounts and Data Sources" "yellow"
-    }
-    $ds
+    Invoke-Ni GET "/data-sources/${type}/$($ds.entity_id)"
 }
 
 $vc = Add-DataSource "vcenters" "vCenter" @{
@@ -166,6 +161,16 @@ if (-not $vc -and $Apply) {
     }
     if ($nsx) {
         My-Logger "  NSX ipfix_enabled=$($nsx.ipfix_enabled) latency_enabled=$($nsx.latency_enabled)"
+    }
+}
+
+if ($vc) {
+    $vms = Wait-Discovery "VirtualMachine"
+    if ($vms -gt 0) {
+        My-Logger "Operations for networks has discovered ${vms} VMs"
+    } else {
+        $problems++
+        My-Logger "No VMs discovered after ${StatusWaitSec}s; check Settings > Accounts and Data Sources" "yellow"
     }
 }
 
