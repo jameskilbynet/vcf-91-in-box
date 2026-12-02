@@ -8,7 +8,7 @@
 #                  connection test
 #   NSX Manager    a node syslog exporter on each manager node
 #   NSX Edges      a node syslog exporter, through the manager API
-#   Ops for networks  the platform's syslog server setting
+#   Ops for networks  the platform's syslog server setting (UDP: it rejects TCP)
 #   VCF Operations read-only: Fleet LCM already forwards its logs (CFAPI, 9543)
 #
 # Not covered: SDDC Manager has no API for its syslog target (it's rsyslog
@@ -35,6 +35,7 @@ $NSXPassword = "VMware123!VMware123!"
 $NSXLevel = "INFO"
 
 $NetPlatformFQDN = "uk-bhr-p-vcfnet-1.jameskilby.cloud"
+$NetSyslogProtocol = "UDP"   # 9.1.2 rejects TCP and TLS ("Protocol type is invalid")
 $NetUser = "admin@local"
 $NetPassword = "VMware123!VMware123!"
 
@@ -125,7 +126,9 @@ Invoke-Step "vCenter" {
     $session = Invoke-RestMethod -Uri "${vcBase}/session" -Method POST -Headers @{ Authorization = "Basic $cred" } -SkipCertificateCheck
     $vcHeaders = @{ "vmware-api-session-id" = $session }
     try {
-        $cfg = @(Invoke-RestMethod -Uri "${vcBase}/appliance/logging/forwarding" -Headers $vcHeaders -SkipCertificateCheck)
+        # An empty config comes back as [], which @() would turn into one blank entry
+        $cfg = @(Invoke-RestMethod -Uri "${vcBase}/appliance/logging/forwarding" -Headers $vcHeaders -SkipCertificateCheck |
+            ForEach-Object { $_ } | Where-Object { $_.hostname })
         if ($cfg | Where-Object { $_.hostname -eq $LogsFQDN }) {
             My-Logger "vCenter: already forwards to ${LogsFQDN}" "yellow"
         } elseif ($cfg.Count -ge 3) {
@@ -208,10 +211,10 @@ Invoke-Step "Operations for networks" {
     if ($current | Where-Object { $_.ip_or_fqdn -eq $LogsFQDN }) {
         My-Logger "Operations for networks: already sends syslog to ${LogsFQDN}" "yellow"
     } elseif (-not $Apply) {
-        My-Logger "Operations for networks: would add syslog server ${LogsProtocol} ${LogsFQDN}:${LogsPort}" "yellow"
+        My-Logger "Operations for networks: would add syslog server ${NetSyslogProtocol} ${LogsFQDN}:${LogsPort}" "yellow"
     } else {
         Invoke-RestMethod -Uri "${NetBase}/settings/syslog" -Method POST -Headers $niHeaders -SkipCertificateCheck -ContentType "application/json" `
-            -Body (@{ ip_or_fqdn = $LogsFQDN; port = $LogsPort; protocol = $LogsProtocol } | ConvertTo-Json) | Out-Null
+            -Body (@{ ip_or_fqdn = $LogsFQDN; port = $LogsPort; protocol = $NetSyslogProtocol } | ConvertTo-Json) | Out-Null
         $saved = (Invoke-RestMethod -Uri "${NetBase}/settings/syslog" -Headers $niHeaders -SkipCertificateCheck).data |
             Where-Object { $_.ip_or_fqdn -eq $LogsFQDN }
         My-Logger "Operations for networks: added syslog server ($($saved | ConvertTo-Json -Compress))"
